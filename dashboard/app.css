@@ -141,3 +141,58 @@ body.shot .detail-card{top:18px}
 
 .detail-value .band{display:block;font-size:13px;color:var(--muted,#8fa3c8);letter-spacing:.02em;margin-top:2px}
 td .muted{font-size:11px}
+
+/* v3 evidence-first cover */
+.cover{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(340px,.9fr);gap:38px;
+  align-items:start;padding:46px 0 26px}
+.cover h1{font-size:clamp(40px,4.8vw,64px)}
+.cover .lede code{color:var(--accent);font-size:15px}
+.funnel{display:flex;align-items:stretch;gap:7px;flex-wrap:wrap;margin:22px 0 16px}
+.funnel-step{border:1px solid var(--line);border-radius:12px;padding:9px 11px;background:rgba(13,20,38,.85);
+  display:flex;flex-direction:column;min-width:86px}
+.funnel-step b{font-size:21px;letter-spacing:-.02em;color:var(--accent)}
+.funnel-step small{color:var(--muted);font-size:10.5px;line-height:1.3}
+.funnel-arrow{align-self:center;color:var(--muted)}
+.proof-note{border:1px solid rgba(251,191,36,.4);border-radius:14px;padding:14px 16px;
+  background:rgba(251,191,36,.07);color:#e8dcc0;font-size:13.5px}
+.section-head.compact{margin-top:10px}
+.top5 .table-card{margin-bottom:8px}
+.verdict{border-left:3px solid var(--amber);padding:8px 12px;background:rgba(251,191,36,.08);
+  border-radius:0 10px 10px 0;font-weight:650}
+@media(max-width:1050px){.cover{grid-template-columns:1fr}}
+/* Screenshot framing (?view=cover|board|detail|filtered), 1440x900 captures. */
+body[data-view="cover"] .strip,body[data-view="cover"] #board,
+body[data-view="cover"] #method,body[data-view="cover"] #peers,body[data-view="cover"] footer{display:none}
+body[data-view="cover"] .cover{padding-top:26px}
+body[data-view="board"] .cover,body[data-view="board"] .top5,body[data-view="board"] .strip,
+body[data-view="detail"] .cover,body[data-view="detail"] .top5,body[data-view="detail"] .strip,
+body[data-view="filtered"] .cover,body[data-view="filtered"] .top5,body[data-view="filtered"] .strip{display:none}
+body[data-view="board"] #method,body[data-view="board"] #peers,
+body[data-view="detail"] #method,body[data-view="detail"] #peers,
+body[data-view="filtered"] #method,body[data-view="filtered"] #peers{display:none}
+
+/* Board table must never clip the farm-cap column. */
+.board-layout td{padding:8px 6px}
+.board-layout .proto b{max-width:172px;overflow:hidden;text-overflow:ellipsis}
+.board-layout .proto small{max-width:172px}
+.board-layout .badge{font-size:10.5px;padding:3px 7px}
+/* Cover capture: metrics, funnel and all of the top 5 in one 1440x900 frame. */
+body[data-view="cover"] .cover{padding:22px 0 10px;gap:30px}
+body[data-view="cover"] .cover h1{font-size:52px;margin-bottom:14px}
+body[data-view="cover"] .lede{font-size:16px;margin-bottom:14px}
+body[data-view="cover"] .funnel{margin:14px 0 10px}
+body[data-view="cover"] .funnel-step{min-width:78px;padding:7px 9px}
+body[data-view="cover"] .funnel-step b{font-size:18px}
+body[data-view="cover"] .stat{padding:11px}
+body[data-view="cover"] .stat b{font-size:24px}
+body[data-view="cover"] .hero-panel{padding:16px}
+body[data-view="cover"] .proof-note{padding:10px 13px;font-size:12.5px}
+body[data-view="cover"] .section-head.compact{margin:6px 0 10px}
+body[data-view="cover"] .section-head.compact h2{font-size:26px}
+body[data-view="cover"] .top5 td{padding:6px 7px}
+body[data-view="cover"] .cover h1{font-size:46px}
+body[data-view="cover"] .lede{font-size:15px}
+body[data-view="cover"] .fineprint{display:none}
+body[data-view="cover"] .top5 .section-note{font-size:12.5px}
+body[data-view="cover"] .top5 td{padding:5px 7px}
+body[data-view="cover"] .stat-grid{gap:9px;margin-bottom:9px}

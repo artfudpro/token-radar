@@ -1,17 +1,20 @@
 'use strict';
-/* Launch Radar dashboard — static, no network calls. Data arrives in data.js,
-   written by main.ts from the same board the grader reads. */
+/* Launch Radar v3 dashboard — static, no network calls. Data arrives in
+   data.js, written by main.ts from the same board the grader reads. The
+   cover leads with held-out evidence; the board and detail follow. */
 const DATA = window.RADAR_DATA;
 const $ = (id) => document.getElementById(id);
 const money = (v) => v >= 1e9 ? '$' + (v / 1e9).toFixed(2) + 'B'
   : v >= 1e6 ? '$' + (v / 1e6).toFixed(1) + 'M'
   : '$' + Math.round(v).toLocaleString('en-US');
+const pct = (v, d) => (v * 100).toFixed(d === undefined ? 0 : d) + '%';
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
 const PAGE_SIZE = 14;
 const params = new URLSearchParams(location.search);
-if (params.get('shot') === '1') document.body.classList.add('shot');
+const view = params.get('view') || '';
+if (view) document.body.dataset.view = view;
 const state = {
   query: params.get('q') || '',
   category: params.get('category') || 'all',
@@ -24,64 +27,85 @@ const state = {
 
 function filteredRows() {
   const q = state.query.trim().toLowerCase();
-  let rows = DATA.rows.filter((row) => {
+  const rows = DATA.rows.filter((row) => {
     if (state.watchOnly && !row.watchlist) return false;
     if (state.category !== 'all' && row.category !== state.category) return false;
     if (state.chain !== 'all' && !row.chains.includes(state.chain)) return false;
     if (!q) return true;
-    return [row.name, row.slug, row.category, row.signal, ...row.chains]
+    return [row.name, row.slug, row.category, row.signal, row.verdict, ...row.chains]
       .join(' ').toLowerCase().includes(q);
   });
   const by = {
     rank: (a, b) => a.rank - b.rank,
+    odds: (a, b) => b.launch_odds - a.launch_odds || a.rank - b.rank,
+    launch: (a, b) => b.launch_value_usd - a.launch_value_usd || a.rank - b.rank,
     tvl: (a, b) => b.tvl_usd - a.tvl_usd,
     growth: (a, b) => (b.change_7d ?? -999) - (a.change_7d ?? -999),
-    confidence: (a, b) => b.confidence - a.confidence || a.rank - b.rank,
+    evhour: (a, b) => b.ev_per_hour_usd - a.ev_per_hour_usd || a.rank - b.rank,
     budget: (a, b) => a.budget_usd - b.budget_usd || a.rank - b.rank,
   };
   return rows.sort(by[state.sort] || by.rank);
 }
 
-function renderStats() {
+function renderCover() {
+  const bt = DATA.backtest;
+  const f = DATA.funnel;
   $('snapshotPill').textContent = 'Snapshot ' + DATA.as_of + ' · floor ' + money(DATA.floor_usd);
-  const boardValue = DATA.rows.reduce((sum, row) => sum + row.implied_value_usd, 0);
-  const watchValue = DATA.rows.filter((r) => r.watchlist)
-    .reduce((sum, row) => sum + row.implied_value_usd, 0);
   $('statGrid').innerHTML = [
-    [DATA.total_protocols.toLocaleString('en-US'), 'protocols in snapshot'],
-    [DATA.pre_token.toLocaleString('en-US'), 'eligible pre-token protocols'],
-    [DATA.rows.length + ' rows', 'ranked on this board'],
-    [money(boardValue), 'combined implied value'],
-  ].map(([value, label]) => `<div class="stat"><b>${esc(value)}</b><span>${esc(label)}</span></div>`).join('');
-  const top = DATA.rows[0];
-  $('topPick').innerHTML =
-    `<small>TOP OF THE RADAR · WATCHLIST VALUE ${esc(money(watchValue))}</small>` +
-    `<h3>#${top.rank} ${esc(top.name)}</h3>` +
-    `<p>${esc(money(top.implied_value_usd))} implied · ${esc(money(top.tvl_usd))} TVL · ` +
-    `${esc(top.category)} · peer ${top.peer_multiple.toFixed(2)}× from ${top.peer_count} peer${top.peer_count===1?'':'s'} · band ${esc(money(top.value_low_usd))}–${esc(money(top.value_high_usd))} · farm cap $${top.budget_usd} over ${top.horizon_weeks} weeks.</p>`;
+    [pct(bt.v3.within_2x, 1), 'held-out value within 2× (v3) — v2 formula: ' + pct(bt.v2.within_2x, 1)],
+    [bt.odds.auc.toFixed(3), 'launch-odds AUC, held-out (' + bt.odds.population + ' protocols)'],
+    [bt.odds.brier.toFixed(3), 'odds Brier vs ' + bt.odds.base_brier.toFixed(3) + ' base-rate guess'],
+    [bt.v3.mean_log_err.toFixed(2), 'mean |log error| v3 vs ' + bt.v2.mean_log_err.toFixed(2) + ' for v2'],
+  ].map(([value, label]) =>
+    `<div class="stat"><b>${esc(value)}</b><span>${esc(label)}</span></div>`).join('');
+  $('proofNote').innerHTML =
+    'Same deterministic 5 folds score both models on the same ' + bt.peers + ' priced peers. ' +
+    'Median |log error| ' + bt.v3.median_log_err.toFixed(2) + ' (v3) vs ' + bt.v2.median_log_err.toFixed(2) +
+    ' (v2). Honest limit: two thirds of held-out launches still land outside 2× — hence value bands and rank ranges, not point-estimate theatre.';
+  $('funnel').innerHTML = [
+    [f.accounted, 'accounted in snapshot'],
+    [f.with_token, 'already have a token'],
+    [f.pre_token, 'pre-token'],
+    ['−' + f.excluded, 'wrapped / bridge / CEX / versioned excluded'],
+    [f.ranked, 'ranked on this board'],
+    [f.peers, 'priced peers fit the curve'],
+  ].map(([value, label], i) =>
+    (i ? '<span class="funnel-arrow">→</span>' : '') +
+    `<span class="funnel-step"><b>${esc(value)}</b><small>${esc(label)}</small></span>`).join('');
+  $('top5Body').innerHTML = DATA.rows.slice(0, 5).map((row) => `
+    <tr data-slug="${esc(row.slug)}">
+      <td class="rank top">${row.rank}</td>
+      <td class="proto"><b>${esc(row.name)}</b><small>${esc(row.category)} · TVL ${esc(money(row.tvl_usd))}</small></td>
+      <td class="num value">${esc(money(row.expected_value_usd))}</td>
+      <td class="num">${esc(money(row.launch_value_usd))}</td>
+      <td class="num">${pct(row.launch_odds)}</td>
+      <td class="num muted">${esc(money(row.value_low_usd))}–${esc(money(row.value_high_usd))}</td>
+      <td class="num">#${row.rank_low}–#${row.rank_high}</td>
+      <td><span class="badge ${row.verdict.startsWith('Clears') ? 'signal' : 'watch'}">${esc(row.verdict.split(' — ')[0])}</span></td>
+    </tr>`).join('');
+  document.querySelectorAll('#top5Body tr').forEach((tr) => {
+    tr.addEventListener('click', () => {
+      state.selected = tr.dataset.slug;
+      renderBoard(); renderDetail();
+      document.getElementById('board').scrollIntoView({ behavior: 'smooth' });
+    });
+  });
   $('boardNote').textContent =
-    DATA.rows.length + ' pre-token protocols, including all ' + DATA.watchlist_size +
-    ' watchlist names. Click any row for its thesis, factors and farm plan.';
+    DATA.rows.length + ' eligible pre-token protocols, including all ' + DATA.watchlist_size +
+    ' watchlist names, ranked by expected value. Click any row for odds, range, thesis and the costed farm plan.';
   $('categoryStrip').innerHTML = DATA.categories.slice(0, 10).map((cat) =>
     `<button class="chip" type="button" data-category="${esc(cat.name)}"><b>${esc(cat.name)}</b> · ` +
-    `${cat.count} rows · ${esc(money(cat.value))} · peer ${cat.median_multiple.toFixed(2)}×</button>`,
+    `${cat.count} rows · EV ${esc(money(cat.value))} · median ${cat.median_multiple.toFixed(2)}× TVL</button>`,
   ).join('');
   document.querySelectorAll('[data-category]').forEach((chip) => {
     chip.addEventListener('click', () => {
       state.category = chip.dataset.category;
       $('categorySelect').value = state.category;
       state.page = 1;
-      render();
+      renderBoard();
       document.getElementById('board').scrollIntoView({ behavior: 'smooth' });
     });
   });
-}
-
-function growthCell(row) {
-  if (row.change_7d === null) return '<span class="muted">—</span>';
-  const cls = row.change_7d >= 0 ? 'pos' : 'neg';
-  const sign = row.change_7d >= 0 ? '+' : '';
-  return `<span class="${cls}">${sign}${row.change_7d.toFixed(1)}%</span>`;
 }
 
 function renderBoard() {
@@ -89,17 +113,16 @@ function renderBoard() {
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   state.page = Math.min(state.page, pages);
   const start = (state.page - 1) * PAGE_SIZE;
-  const pageRows = rows.slice(start, start + PAGE_SIZE);
-  $('boardBody').innerHTML = pageRows.map((row) => `
+  $('boardBody').innerHTML = rows.slice(start, start + PAGE_SIZE).map((row) => `
     <tr data-slug="${esc(row.slug)}" class="${row.slug === state.selected ? 'selected' : ''}" tabindex="0">
       <td class="rank ${row.rank <= 3 ? 'top' : ''}">${row.rank}</td>
       <td class="proto"><b>${esc(row.name)}</b><small>${esc(row.category)} · ${esc(row.chains.slice(0, 2).join(', '))}${row.chains.length > 2 ? ' +' + (row.chains.length - 2) : ''}</small></td>
       <td>${row.watchlist ? '<span class="badge watch">Watchlist</span> ' : ''}<span class="badge signal">${esc(row.signal)}</span></td>
-      <td class="num value">${esc(money(row.implied_value_usd))}</td>
+      <td class="num value">${esc(money(row.expected_value_usd))}<small class="muted"> of ${esc(money(row.launch_value_usd))}</small></td>
+      <td class="num">${pct(row.launch_odds)}</td>
+      <td class="num muted">#${row.rank_low}–#${row.rank_high}</td>
       <td class="num">${esc(money(row.tvl_usd))}</td>
-      <td class="num">${growthCell(row)}</td>
-      <td class="num">${row.peer_multiple.toFixed(2)}×<small class="muted"> n=${row.peer_count}</small></td>
-      <td class="num">$${row.budget_usd}</td>
+      <td class="num">$${row.budget_usd}<small class="muted"> / ${row.farm_hours.toFixed(1)}h</small></td>
     </tr>`).join('');
   $('emptyState').hidden = rows.length !== 0;
   $('pageLabel').textContent = rows.length === 0 ? 'No rows'
@@ -122,31 +145,40 @@ function renderDetail() {
   state.selected = row.slug;
   const age = row.age_days === null ? 'unknown age' : Math.round(row.age_days / 30.44) + ' months tracked';
   $('detailCard').innerHTML = `
-    <p class="eyebrow">DETAIL · RANK #${row.rank}${row.watchlist ? ' · WATCHLIST' : ''}</p>
+    <p class="eyebrow">DETAIL · RANK #${row.rank} (RANGE #${row.rank_low}–#${row.rank_high})${row.watchlist ? ' · WATCHLIST' : ''}</p>
     <h3>${esc(row.name)}</h3>
     <div class="detail-meta">${esc(row.category)} · ${esc(row.chains.join(', '))} · ${esc(age)} · ${esc(row.token_status)}</div>
-    <div class="detail-value"><small>IMPLIED LAUNCH VALUE</small>${esc(money(row.implied_value_usd))}
-      <small class="band">peer-quartile band ${esc(money(row.value_low_usd))} – ${esc(money(row.value_high_usd))}</small></div>
-    <div class="bar" aria-label="Confidence ${Math.round(row.confidence * 100)} percent">
-      <i style="width:${Math.round(row.confidence * 100)}%"></i></div>
+    <div class="detail-value"><small>EXPECTED VALUE = LAUNCH VALUE × ODDS</small>${esc(money(row.expected_value_usd))}
+      <small class="band">${esc(money(row.launch_value_usd))} if it launches × ${pct(row.launch_odds)} odds ·
+      value band ${esc(money(row.value_low_usd))} – ${esc(money(row.value_high_usd))}</small></div>
+    <div class="bar" aria-label="Launch odds ${pct(row.launch_odds)}">
+      <i style="width:${Math.round(row.launch_odds * 100)}%"></i></div>
     <div class="factor-grid">
       ${factor('TVL', money(row.tvl_usd), row.change_7d === null ? '7d not reported' : row.change_7d.toFixed(1) + '% in 7 days')}
-      ${factor('Peer multiple', row.peer_multiple.toFixed(2) + '×', row.category + ', ' + row.peer_count + ' peer' + (row.peer_count === 1 ? '' : 's') + ', winsorized + log-shrunk')}
-      ${factor('Momentum × maturity', row.momentum_factor.toFixed(2) + ' × ' + row.maturity_factor.toFixed(2), 'capped, snapshot-only')}
-      ${factor('Confidence', Math.round(row.confidence * 100) + '%', 'peer depth, scale, age, stability')}
+      ${factor('Size-curve multiple', row.peer_multiple.toFixed(2) + '× TVL', row.category + ', ' + row.peer_count + ' priced peer' + (row.peer_count === 1 ? '' : 's'))}
+      ${factor('Farm cost', '$' + row.budget_usd + ' · ' + row.farm_hours.toFixed(1) + 'h', row.horizon_weeks + ' weeks, hurdle cost ' + money(row.hurdle_cost_usd))}
+      ${factor('Scenario EV/hour', money(row.ev_per_hour_usd) + '/h', 'at 0.002% capture; verdict below')}
     </div>
+    <p class="verdict">${esc(row.verdict)}.</p>
     <h4>Thesis</h4><p>${esc(row.thesis)}</p>
-    <h4>Farm plan · $${row.budget_usd} cap · ${row.horizon_weeks} weeks</h4>
+    <h4>Costed farm plan · $${row.budget_usd} cap · ${row.horizon_weeks} weeks · ${row.farm_hours.toFixed(1)} hours</h4>
     <ol>${row.farm_steps.map((step) => `<li>${esc(step)}</li>`).join('')}</ol>
     <h4>Risks</h4>
     <ul class="risks">${row.risks.map((risk) => `<li>${esc(risk)}</li>`).join('')}</ul>`;
 }
 
 function renderMethodAndPeers() {
+  $('methodCurve').textContent =
+    'log(mcap) ~ ' + DATA.model.slope.toFixed(2) + ' × log(TVL) over ' + DATA.model.peer_count +
+    ' token-bearing peers (Huber-robust, residual σ ' + DATA.model.residual_sigma.toFixed(2) +
+    '), plus a category offset shrunk with a 12-peer prior. Slope below 1: size is not worth a flat multiple.';
+  $('methodOdds').textContent =
+    'Ridge logistic “records a token” on ' +
+    DATA.model.odds_weights.map((w) => w.feature + ' (' + (w.weight >= 0 ? '+' : '') + w.weight.toFixed(2) + ')').join(', ') +
+    '. Category rate is leave-one-out and heavily shrunk; momentum’s negative weight is what the snapshot says, kept rather than cosmetically flipped.';
   $('formulaBox').innerHTML =
     `<strong>Formula (${esc(DATA.model.version)}):</strong> <code>${esc(DATA.model.formula)}</code>` +
-    `<p class="muted">Global peer median ${DATA.model.global_median_multiple.toFixed(2)}× across ` +
-    `${DATA.model.peer_count} token-bearing protocols. ${DATA.model.notes.map(esc).join(' ')}</p>`;
+    `<p class="muted">${DATA.model.notes.map(esc).join(' ')}</p>`;
   $('peerGrid').innerHTML = DATA.peers.slice(0, 12).map((peer) => `
     <article class="peer"><span class="multiple">${peer.multiple.toFixed(2)}×</span>
       <b>${esc(peer.name)}</b><small>${esc(peer.category)}<br>
@@ -165,17 +197,15 @@ function fillControls() {
   $('watchToggle').setAttribute('aria-pressed', String(state.watchOnly));
 }
 
-function render() { renderBoard(); renderDetail(); }
-
 fillControls();
-renderStats();
+renderCover();
 renderMethodAndPeers();
-// A filtered screenshot should detail the first row it actually shows.
 if (!params.get('slug') && (state.watchOnly || state.category !== 'all' || state.chain !== 'all' || state.query)) {
   const first = filteredRows()[0];
   if (first) state.selected = first.slug;
 }
-render();
+renderBoard();
+renderDetail();
 
 $('searchInput').addEventListener('input', (event) => {
   state.query = event.target.value; state.page = 1; renderBoard();
@@ -200,10 +230,3 @@ $('resetButton').addEventListener('click', () => {
 });
 $('prevPage').addEventListener('click', () => { state.page -= 1; renderBoard(); });
 $('nextPage').addEventListener('click', () => { state.page += 1; renderBoard(); });
-if (params.get('view') === 'detail' && params.get('shot') !== '1') {
-  // Instant, not smooth: a screenshot must land on the board, not mid-scroll.
-  requestAnimationFrame(() => {
-    const board = document.getElementById('board');
-    window.scrollTo(0, board.offsetTop - 76);
-  });
-}

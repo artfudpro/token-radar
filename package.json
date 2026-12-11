@@ -1,1 +1,8 @@
-{"description":"Launch Radar: pre-token protocols ranked by peer-multiple implied value.","license":"MIT","name":"token-radar","private":true,"type":"module","version":"1.0.0"}
+{
+  "description": "Launch Radar v3: pre-token protocols ranked by expected value (Huber size-curve launch value x logistic launch odds), bootstrap rank ranges, costed farm hurdle.",
+  "license": "MIT",
+  "name": "token-radar",
+  "private": true,
+  "type": "module",
+  "version": "3.0.0"
+}
