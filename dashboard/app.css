@@ -80,15 +80,15 @@ h1 em{font-style:normal;background:linear-gradient(92deg,var(--accent),var(--acc
 .table-card{overflow:hidden}
 table{width:100%;border-collapse:collapse;font-size:13.5px}
 th{text-align:left;color:var(--muted);font-size:11px;letter-spacing:.12em;text-transform:uppercase;
-  padding:15px 14px;border-bottom:1px solid var(--line);background:rgba(7,11,22,.45)}
-td{padding:10px 9px;border-bottom:1px solid rgba(34,49,88,.55);vertical-align:middle}
+  padding:14px 8px;border-bottom:1px solid var(--line);background:rgba(7,11,22,.45)}
+td{padding:9px 7px;border-bottom:1px solid rgba(34,49,88,.55);vertical-align:middle}
 tbody tr{cursor:pointer}
 tbody tr:hover{background:rgba(94,234,212,.055)}
 tbody tr.selected{background:rgba(94,234,212,.11);box-shadow:inset 3px 0 0 var(--accent)}
 .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .rank{font-weight:800;color:var(--muted)} .rank.top{color:var(--amber)}
 .proto b{display:block;font-size:14.5px;white-space:nowrap}
-.proto small{color:var(--muted);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:230px}
+.proto small{color:var(--muted);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:185px}
 .badge{display:inline-block;border-radius:999px;padding:3px 9px;font-size:11px;font-weight:700;white-space:nowrap}
 .badge.watch{background:rgba(251,191,36,.16);color:var(--amber)}
 .badge.signal{background:rgba(94,234,212,.13);color:var(--accent)}
@@ -138,3 +138,6 @@ footer{border-top:1px solid var(--line);margin-top:52px;padding-top:22px;color:v
 body.shot .topbar,body.shot .hero,body.shot .strip{display:none}
 body.shot main{padding-top:18px}
 body.shot .detail-card{top:18px}
+
+.detail-value .band{display:block;font-size:13px;color:var(--muted,#8fa3c8);letter-spacing:.02em;margin-top:2px}
+td .muted{font-size:11px}

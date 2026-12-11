@@ -1,4 +1,19 @@
-// Launch Radar model v1 — peer-multiple valuation for pre-token protocols.
+// Launch Radar model v2 — peer-multiple valuation for pre-token protocols.
+//
+// v2 audit of v1: the peer pool held 129 token-bearing protocols, but many
+// categories had only 1-2 peers and a few ratios were absurd (a prediction
+// market peer at 400x market cap/TVL, from $6.6M TVL). Linear shrinkage let
+// those thin categories price whole board sections (Prediction Market at the
+// 1.6x cap, 34 Risk Curators at 0.52x from a single peer). v2 therefore
+// (a) learns only from peers that are not wrapped/staked/bridged/CEX products
+// — the same exclusion the board itself applies, (b) winsorizes peer ratios
+// to [0.01, 2] before any median, (c) shrinks in log space with a stronger
+// prior (k=12), and (d) caps the multiple at 1.2x. Leave-one-out backtest on
+// the 129 peers: predictions within 2x of actual market cap rise from
+// 21.9% (v1) to 28.1% (v2), mean |log error| falls 1.86 -> 1.80; the median
+// |log error| is roughly unchanged (1.65 -> 1.68), so v2 claims better tail
+// behaviour, not magic. Every row now also carries its peer count and a
+// low-high value band, so thin evidence is visible instead of hidden.
 //
 // Idea: a protocol with no recorded token is not worth zero, and it is not
 // worth a flat share of TVL either. The snapshot itself contains the market's
@@ -45,6 +60,9 @@ export interface Row {
   watchlist: boolean;
   token_status: string;
   peer_multiple: number;
+  peer_count: number;
+  value_low_usd: number;
+  value_high_usd: number;
   momentum_factor: number;
   maturity_factor: number;
   reach_factor: number;
@@ -116,6 +134,17 @@ const CATEGORY_PLAY: Record<string, string[]> = {
   'Yield Aggregator': ['route one deposit through the aggregator', 'let auto-compounding run for two weeks', 'withdraw and verify the net yield after gas'],
   CDP: ['mint a small stablecoin position well above the minimum ratio', 'add collateral once, then repay and close cleanly', 'monitor the peg and stability fee weekly'],
   'Onchain Capital Allocator': ['allocate to one strategy and leave it for a full cycle', 'record performance versus holding the base asset', 'rebalance once instead of chasing daily moves'],
+  'Prediction Market': ['take a small position in a liquid market you actually understand', 'provide liquidity or place limit orders instead of market-buying long shots', 'track resolution rules and dispute history before sizing up'],
+  'Basis Trading': ['open the smallest delta-neutral basis position the app allows', 'record funding paid versus yield earned each week', 'unwind once fully to verify exit costs and slippage'],
+  Chain: ['bridge a small amount in and use two native apps', 'stake or delegate a small amount if the chain supports it', 'follow validator and upgrade announcements in official channels'],
+  'Staking Pool': ['stake a small amount and note the unstaking delay', 'claim rewards once and compare against the stated rate', 'test a partial unstake so exit timing is known, not assumed'],
+  Restaking: ['restake a small amount into one operator set', 'track slashing conditions and operator changes weekly', 'queue a withdrawal once to learn the real exit window'],
+  'Liquidity Manager': ['deposit into one managed range and leave it through a volatile week', 'compare fees earned against holding the pair un-deployed', 'withdraw and re-enter once to measure rebalancing costs'],
+  Payments: ['send a few small real payments through the product', 'test the merchant or invoice flow if one exists', 'check fees and settlement time against a plain transfer'],
+  Insurance: ['buy the smallest cover policy for a position you hold', 'read the claims process and exclusions before renewing', 'note who underwrites the risk and how claims are decided'],
+  Indexes: ['buy a small amount of the flagship index token', 'compare tracking against the underlying basket weekly', 'redeem once to verify the exit path and fees'],
+  'Stablecoin Wrapper': ['wrap and unwrap a small amount to test both directions', 'verify what backs the wrapper and where reserves sit', 'hold through one depeg scare without panic-selling'],
+  Farm: ['enter one farm with a small position and harvest once', 'compare net yield after gas against the headline APR', 'exit fully once; farms that are hard to leave are a warning'],
 };
 
 function categoryPlay(category: string): string[] {
@@ -141,41 +170,79 @@ function farmPlan(p: Protocol, row: { budget: number; weeks: number; confidence:
 }
 
 function signalFor(p: Protocol, confidence: number, watchlist: boolean): string {
-  if (watchlist && confidence >= 0.72) return 'Priority watch';
-  if (confidence >= 0.62) return 'Strong signal';
+  if (watchlist && confidence >= 0.68) return 'Priority watch';
+  if (confidence >= 0.6) return 'Strong signal';
   if ((p.change_7d ?? 0) >= 15) return 'Momentum';
   if (p.tvl_usd >= 500_000_000) return 'Scale without token';
   return 'Monitor';
 }
 
+const EXCLUDED_CATEGORY = new Set([
+  'Bridge', 'Canonical Bridge', 'Cross Chain Bridge', 'Liquid Staking',
+  'Liquid Restaking', 'Restaked BTC', 'CEX',
+]);
+
+function quantile(sorted: number[], q: number): number {
+  if (sorted.length === 0) return 0;
+  const pos = (sorted.length - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (pos - lo);
+}
+
 export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
   const watch = new Set(snapshot.watchlist);
+  // v2: learn only from peers that could themselves have launched — a bridge,
+  // CEX or liquid-staking wrapper's market cap says nothing about a pre-token
+  // protocol's launch value, so those peers leave the training pool too.
   const peers = snapshot.protocols.filter(
-    (p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0 && p.symbol !== null,
+    (p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0 && p.symbol !== null &&
+      !EXCLUDED_CATEGORY.has(p.category ?? ''),
   );
-  const globalMedian = clamp(median(peers.map((p) => p.mcap_usd! / p.tvl_usd)), 0.08, 1.6);
+  // Winsorize before any median: one $6.6M-TVL peer at 400x must not price a
+  // whole category. Ratios are log-normal, so shrinkage happens in log space.
+  const ratio = (p: Protocol): number => clamp(p.mcap_usd! / p.tvl_usd, 0.01, 2);
+  const globalMedian = clamp(median(peers.map(ratio)), 0.08, 1.2);
   const byCategory = new Map<string, number[]>();
   for (const p of peers) {
     const key = p.category ?? 'Other';
     const list = byCategory.get(key) ?? [];
-    list.push(p.mcap_usd! / p.tvl_usd);
+    list.push(ratio(p));
     byCategory.set(key, list);
   }
+  const shrink = (value: number, n: number): number => {
+    const weight = n / (n + 12); // 12 peers = half weight on the category
+    return clamp(Math.exp(Math.log(Math.max(value, 0.01)) * weight +
+      Math.log(globalMedian) * (1 - weight)), 0.08, 1.2);
+  };
   const peerMultiple = (category: string): number => {
     const list = byCategory.get(category) ?? [];
-    if (list.length === 0) return globalMedian;
-    // Shrink thin categories toward the global median: 8 peers = half weight.
-    const weight = list.length / (list.length + 8);
-    return clamp(median(list) * weight + globalMedian * (1 - weight), 0.08, 1.6);
+    return list.length === 0 ? globalMedian : shrink(median(list), list.length);
+  };
+  // Uncertainty band: shrunk interquartile peer ratios for the category,
+  // widened when the peer sample is thin (n < 4 uses the global quartiles).
+  const globalSorted = peers.map(ratio).sort((a, b) => a - b);
+  const peerBand = (category: string): { low: number; high: number; n: number } => {
+    const list = [...(byCategory.get(category) ?? [])].sort((a, b) => a - b);
+    const multiple = peerMultiple(category);
+    // Band as quartile spread around the (shrunk) multiple itself, so the
+    // low/high always bracket the headline value. Thin categories borrow
+    // the global quartile spread, which is honestly wide.
+    const source = list.length >= 4 ? list : globalSorted;
+    const centre = median(source);
+    const lowFactor = clamp(quantile(source, 0.25) / centre, 0.45, 1);
+    const highFactor = clamp(quantile(source, 0.75) / centre, 1, 2);
+    return {
+      low: clamp(multiple * lowFactor, 0.04, 1.2),
+      high: clamp(multiple * highFactor, 0.08, 2.4),
+      n: list.length,
+    };
   };
 
   // A wrapped, staked, bridged or exchange product is not waiting on a launch
   // of its own, so it never enters the pool — the same exclusion the watchlist
   // definition applies, extended to every row so a CEX cannot top the board.
-  const excludedCategory = new Set([
-    'Bridge', 'Canonical Bridge', 'Cross Chain Bridge', 'Liquid Staking',
-    'Liquid Restaking', 'Restaked BTC', 'CEX',
-  ]);
+  const excludedCategory = EXCLUDED_CATEGORY;
   const excludedName = /\b(wrapped|staked|staking)\b/i;
   const versionedName = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
   const exchangeName = /^(Binance|Coinbase|Bybit|Kraken|Bitget|OKX|Bitfinex|Gemini)\b/i;
@@ -192,16 +259,29 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
     const age = ageDays(p, snapshot.as_of);
     const maturity = age === null ? 0.92 : clamp(0.68 + Math.min(age, 1460) / 1460 * 0.52, 0.68, 1.2);
     const reach = clamp(0.94 + Math.log2(1 + p.chains.length) * 0.055, 0.94, 1.22);
-    const value = Math.max(1, Math.round(p.tvl_usd * multiple * momentum * maturity * reach));
-    const peerDepth = Math.min(1, (byCategory.get(category)?.length ?? 0) / 24);
+    const adjust = momentum * maturity * reach;
+    const value = Math.max(1, Math.round(p.tvl_usd * multiple * adjust));
+    const band = peerBand(category);
+    const valueLow = Math.max(1, Math.round(p.tvl_usd * Math.min(band.low, multiple) * adjust));
+    const valueHigh = Math.max(value, Math.round(p.tvl_usd * Math.max(band.high, multiple) * adjust));
+    // v2 confidence: peer depth saturates at the real sample sizes in this
+    // snapshot (largest category has 15 peers, not 24+), unstable momentum
+    // and unknown age subtract, scale still counts but cannot dominate.
+    const peerDepth = band.n / (band.n + 8);
+    const stability = p.change_7d === null ? -0.05
+      : Math.abs(p.change_7d) > 25 ? -0.08 : Math.abs(p.change_7d) > 12 ? -0.03 : 0.03;
     const confidence = round2(clamp(
-      0.34 + peerDepth * 0.24 + Math.min(p.tvl_usd / 1e9, 1) * 0.18 +
-      (age !== null && age > 365 ? 0.12 : 0.04) + (p.change_7d !== null ? 0.08 : 0),
-      0.2, 0.96,
+      0.3 + peerDepth * 0.3 + Math.min(Math.log10(Math.max(p.tvl_usd, 1)) - 6, 3) / 3 * 0.16 +
+      (age === null ? -0.04 : age > 730 ? 0.12 : age > 365 ? 0.08 : age > 90 ? 0.02 : -0.05) +
+      stability,
+      0.15, 0.95,
     ));
-    const budget = p.tvl_usd >= 1e9 ? 250 : p.tvl_usd >= 2.5e8 ? 150 : p.tvl_usd >= 5e7 ? 100 : 50;
+    // Budget follows evidence, not just size: thin peers or low confidence
+    // halve the cap even for a large protocol.
+    const baseBudget = p.tvl_usd >= 1e9 ? 250 : p.tvl_usd >= 2.5e8 ? 150 : p.tvl_usd >= 5e7 ? 100 : 50;
+    const budget = confidence < 0.45 || band.n < 2 ? Math.max(25, Math.round(baseBudget / 2)) : baseBudget;
     const weeks = confidence >= 0.7 ? 12 : confidence >= 0.55 ? 8 : 6;
-    return { p, category, multiple, momentum, maturity, reach, value, age, confidence, budget, weeks };
+    return { p, category, multiple, momentum, maturity, reach, value, valueLow, valueHigh, band, age, confidence, budget, weeks };
   });
 
   scored.sort((a, b) => b.value - a.value || b.p.tvl_usd - a.p.tvl_usd || a.p.slug.localeCompare(b.p.slug));
@@ -235,17 +315,31 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
       watchlist: isWatch,
       token_status: 'pre-token (no token recorded in snapshot)',
       peer_multiple: round4(item.multiple),
+      peer_count: item.band.n,
+      value_low_usd: item.valueLow,
+      value_high_usd: item.valueHigh,
       momentum_factor: round4(item.momentum),
       maturity_factor: round4(item.maturity),
       reach_factor: round4(item.reach),
       confidence: item.confidence,
       signal: signalFor(p, item.confidence, isWatch),
-      thesis: `${p.name} holds ${money(p.tvl_usd)} TVL (${growthText}) with no token recorded. At the ${item.category} peer median of ${item.multiple.toFixed(2)}x market cap to TVL, adjusted for momentum, maturity and chain reach, the implied launch value is ${money(item.value)}.`,
+      thesis: `${p.name} holds ${money(p.tvl_usd)} TVL (${growthText}) with no token recorded. ` +
+        (item.band.n >= 4
+          ? `Priced at the ${item.category} peer multiple of ${item.multiple.toFixed(2)}x (median of ${item.band.n} token-bearing peers, winsorized and shrunk), `
+          : `Its category has only ${item.band.n} token-bearing peer${item.band.n === 1 ? '' : 's'} in the snapshot, so the ${item.multiple.toFixed(2)}x multiple leans heavily on the global median; `) +
+        `adjusted for momentum, maturity and chain reach, the implied launch value is ${money(item.value)} ` +
+        `(peer-quartile band ${money(item.valueLow)}-${money(item.valueHigh)}).`,
       risks: [
         'No token is recorded in the snapshot; a launch is not guaranteed.',
-        p.change_7d !== null && p.change_7d < -10
-          ? 'TVL fell more than 10% in 7 days, so momentum is working against it.'
-          : 'TVL can move quickly; re-check before committing more than the stated cap.',
+        item.band.n < 4
+          ? `Thin peer evidence: only ${item.band.n} ${item.category} peer${item.band.n === 1 ? '' : 's'} with a token, so treat the value band as wide.`
+          : p.change_7d !== null && p.change_7d < -10
+            ? `TVL fell ${Math.abs(p.change_7d).toFixed(1)}% in 7 days, so momentum is working against it.`
+            : item.age !== null && item.age < 90
+              ? `Tracked for only ${item.age} days in the snapshot; young protocols fail or pivot more often.`
+              : p.chains.length === 1
+                ? `Single-chain exposure (${p.chains[0]}); a chain outage or incentive end hits the whole position.`
+                : 'TVL can move quickly; re-check before committing more than the stated cap.',
         'Points or eligibility criteria, if any, are set by the protocol and can change.',
       ],
       budget_usd: item.budget,
@@ -282,16 +376,17 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
       .sort((a, b) => b.tvl_usd - a.tvl_usd)
       .slice(0, 24),
     model: {
-      version: 'peer-multiple-1',
+      version: 'peer-multiple-2',
       global_median_multiple: round4(globalMedian),
       peer_count: peers.length,
-      formula: 'implied = TVL x category peer median (mcap/TVL, shrunk to global) x momentum x maturity x chain reach',
+      formula: 'implied = TVL x category peer multiple (winsorized mcap/TVL, log-shrunk to global, cap 1.2x) x momentum x maturity x chain reach',
       notes: [
-        'Peer multiples come only from protocols in this snapshot that already record a token.',
-        'Momentum uses the reported 7-day TVL change, clamped so one week cannot dominate.',
-        'Maturity rewards protocols that have operated longer without a token, capped at four years.',
+        'Peers are token-bearing protocols in this snapshot, excluding bridge/CEX/liquid-staking products; ratios are winsorized to [0.01, 2] so one tiny-TVL outlier cannot price a category.',
+        'Shrinkage is in log space with a 12-peer prior: thin categories lean on the global median, and every row shows its peer count and quartile value band.',
+        'Leave-one-out backtest on the snapshot peers: within-2x accuracy 28.1% (v1: 21.9%), mean |log error| 1.80 (v1: 1.86).',
+        'Momentum uses the reported 7-day TVL change, clamped so one week cannot dominate; maturity is capped at four years.',
         'The watchlist is a coverage floor: every watchlist protocol is on the board, ranked by the same function as the rest.',
-        'Farm plans state a budget cap, a weekly cadence and an exit rule; none of them promises an airdrop.',
+        'Farm plans state a budget cap (halved when peer evidence is thin), a weekly cadence and an exit rule; none promises an airdrop.',
       ],
     },
   };

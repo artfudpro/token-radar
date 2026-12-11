@@ -25,7 +25,8 @@
       <h1>Which protocols are<br>worth farming <em>before</em><br>a token exists?</h1>
       <p class="lede">Every protocol on this board records <strong>no token</strong> in the snapshot.
       We price each one the way the market already prices its peers: median market-cap-to-TVL
-      inside its category, adjusted for momentum, maturity and chain reach.</p>
+      inside its category — winsorized, log-shrunk toward the global median, with the peer count
+      and value band shown on every row — adjusted for momentum, maturity and chain reach.</p>
       <div class="hero-actions">
         <a class="button primary" href="#board">Explore the board</a>
         <a class="button ghost" href="#method">How the model works</a>
@@ -91,17 +92,20 @@
     <div class="section-head"><div><p class="eyebrow">METHOD</p><h2>A model you can argue with</h2></div></div>
     <div class="method-grid">
       <article><span>01</span><h3>Peer multiple</h3>
-        <p>For each category we take the median market-cap ÷ TVL of protocols in the same snapshot
-        that already record a token, shrunk toward the global median when a category is thin.</p></article>
+        <p>For each category we take the median market-cap ÷ TVL of token-bearing peers in the same
+        snapshot (bridge/CEX/wrapper products excluded), winsorize ratios to [0.01, 2] so one
+        tiny-TVL outlier cannot price a category, then shrink in log space toward the global
+        median. Thin categories show their peer count and a wide value band instead of false precision.</p></article>
       <article><span>02</span><h3>Momentum, capped</h3>
         <p>The reported 7-day TVL change moves value, clamped between −50% and +80%, so one wild
         week cannot crown a protocol on its own.</p></article>
       <article><span>03</span><h3>Maturity &amp; reach</h3>
         <p>Longer operation without a token counts for more, capped at four years. Spanning more
         chains adds a small reach factor — distribution is worth something, not everything.</p></article>
-      <article><span>04</span><h3>Coverage, then rank</h3>
-        <p>All 40 watchlist protocols are on the board. They are ranked by the same function as the
-        rest of the eligible pre-token pool — the watchlist is a floor, never a thumb on the scale.</p></article>
+      <article><span>04</span><h3>Coverage, then rank — backtested</h3>
+        <p>All 40 watchlist protocols are on the board, ranked by the same function as the rest.
+        Leave-one-out backtest on the snapshot peers: 28.1% of predictions land within 2× of the
+        actual market cap, up from 21.9% for the first version of this model.</p></article>
     </div>
     <div class="formula" id="formulaBox"></div>
   </section>

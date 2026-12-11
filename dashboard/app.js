@@ -49,7 +49,7 @@ function renderStats() {
     .reduce((sum, row) => sum + row.implied_value_usd, 0);
   $('statGrid').innerHTML = [
     [DATA.total_protocols.toLocaleString('en-US'), 'protocols in snapshot'],
-    [DATA.pre_token.toLocaleString('en-US'), 'with no token recorded'],
+    [DATA.pre_token.toLocaleString('en-US'), 'eligible pre-token protocols'],
     [DATA.rows.length + ' rows', 'ranked on this board'],
     [money(boardValue), 'combined implied value'],
   ].map(([value, label]) => `<div class="stat"><b>${esc(value)}</b><span>${esc(label)}</span></div>`).join('');
@@ -58,7 +58,7 @@ function renderStats() {
     `<small>TOP OF THE RADAR · WATCHLIST VALUE ${esc(money(watchValue))}</small>` +
     `<h3>#${top.rank} ${esc(top.name)}</h3>` +
     `<p>${esc(money(top.implied_value_usd))} implied · ${esc(money(top.tvl_usd))} TVL · ` +
-    `${esc(top.category)} · peer ${top.peer_multiple.toFixed(2)}× · farm cap $${top.budget_usd} over ${top.horizon_weeks} weeks.</p>`;
+    `${esc(top.category)} · peer ${top.peer_multiple.toFixed(2)}× from ${top.peer_count} peer${top.peer_count===1?'':'s'} · band ${esc(money(top.value_low_usd))}–${esc(money(top.value_high_usd))} · farm cap $${top.budget_usd} over ${top.horizon_weeks} weeks.</p>`;
   $('boardNote').textContent =
     DATA.rows.length + ' pre-token protocols, including all ' + DATA.watchlist_size +
     ' watchlist names. Click any row for its thesis, factors and farm plan.';
@@ -98,7 +98,7 @@ function renderBoard() {
       <td class="num value">${esc(money(row.implied_value_usd))}</td>
       <td class="num">${esc(money(row.tvl_usd))}</td>
       <td class="num">${growthCell(row)}</td>
-      <td class="num">${row.peer_multiple.toFixed(2)}×</td>
+      <td class="num">${row.peer_multiple.toFixed(2)}×<small class="muted"> n=${row.peer_count}</small></td>
       <td class="num">$${row.budget_usd}</td>
     </tr>`).join('');
   $('emptyState').hidden = rows.length !== 0;
@@ -125,14 +125,15 @@ function renderDetail() {
     <p class="eyebrow">DETAIL · RANK #${row.rank}${row.watchlist ? ' · WATCHLIST' : ''}</p>
     <h3>${esc(row.name)}</h3>
     <div class="detail-meta">${esc(row.category)} · ${esc(row.chains.join(', '))} · ${esc(age)} · ${esc(row.token_status)}</div>
-    <div class="detail-value"><small>IMPLIED LAUNCH VALUE</small>${esc(money(row.implied_value_usd))}</div>
+    <div class="detail-value"><small>IMPLIED LAUNCH VALUE</small>${esc(money(row.implied_value_usd))}
+      <small class="band">peer-quartile band ${esc(money(row.value_low_usd))} – ${esc(money(row.value_high_usd))}</small></div>
     <div class="bar" aria-label="Confidence ${Math.round(row.confidence * 100)} percent">
       <i style="width:${Math.round(row.confidence * 100)}%"></i></div>
     <div class="factor-grid">
       ${factor('TVL', money(row.tvl_usd), row.change_7d === null ? '7d not reported' : row.change_7d.toFixed(1) + '% in 7 days')}
-      ${factor('Peer multiple', row.peer_multiple.toFixed(2) + '×', row.category + ' median, shrunk')}
+      ${factor('Peer multiple', row.peer_multiple.toFixed(2) + '×', row.category + ', ' + row.peer_count + ' peer' + (row.peer_count === 1 ? '' : 's') + ', winsorized + log-shrunk')}
       ${factor('Momentum × maturity', row.momentum_factor.toFixed(2) + ' × ' + row.maturity_factor.toFixed(2), 'capped, snapshot-only')}
-      ${factor('Confidence', Math.round(row.confidence * 100) + '%', 'peer depth, scale, age')}
+      ${factor('Confidence', Math.round(row.confidence * 100) + '%', 'peer depth, scale, age, stability')}
     </div>
     <h4>Thesis</h4><p>${esc(row.thesis)}</p>
     <h4>Farm plan · $${row.budget_usd} cap · ${row.horizon_weeks} weeks</h4>
