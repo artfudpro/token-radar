@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Launch Radar v3 — expected value = launch value × launch odds</title>
+<title>Launch Radar v4 — expected value = launch value × launch odds</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <div class="aurora" aria-hidden="true"></div>
 <header class="topbar">
   <div class="brand"><span class="radar-mark" aria-hidden="true"><i></i></span>
-    <div><strong>LAUNCH RADAR v3</strong><small>expected value = launch value × launch odds</small></div>
+    <div><strong>LAUNCH RADAR v4</strong><small>expected value = launch value × launch odds</small></div>
   </div>
   <nav class="topnav">
     <a href="#evidence">Evidence</a><a href="#board">Board</a><a href="#method">Method</a><a href="#peers">Peer proof</a>
@@ -21,18 +21,18 @@
   <!-- Evidence-first cover: held-out proof before any ranking. -->
   <section class="cover" id="evidence">
     <div class="cover-copy">
-      <p class="eyebrow">TOKEN LAUNCH RADAR · FROZEN SNAPSHOT · HELD-OUT TESTED, NOT HYPED</p>
+      <p class="eyebrow">TOKEN LAUNCH RADAR · FROZEN SNAPSHOT · REPEATED-FOLD TESTED, NOT HYPED</p>
       <h1>Value × odds,<br><em>tested before ranked.</em></h1>
       <p class="lede">Every protocol here records <strong>no token</strong> in the snapshot. We price a launch
-      with a fitted size curve (<code>log mcap ~ slope × log TVL</code>, Huber-robust, category-shrunk),
-      multiply by logistic <strong>launch odds</strong> learned from who already launched, and rank by that
+      with a two-leg value ensemble (Huber size curve averaged in log space with an L1 TVL+chains leg),
+      multiply by Platt-calibrated logistic <strong>launch odds</strong> learned from who already launched, and rank by that
       <strong>expected value</strong> — with a bootstrap rank range and a costed farm hurdle on every row.</p>
       <div class="funnel" id="funnel" aria-label="Coverage funnel"></div>
       <p class="fineprint">Odds are a propensity proxy, not a promise. Board value is the odds-weighted
       expected value; conditional launch value and odds are shown separately, never blended invisibly.</p>
     </div>
     <aside class="hero-panel" aria-label="Held-out evidence">
-      <div class="panel-head"><span>HELD-OUT PROOF · 5-FOLD, DETERMINISTIC</span><span class="live-dot">FROZEN</span></div>
+      <div class="panel-head"><span>HELD-OUT PROOF · 20 REPEATED FOLDS + SHIPPED FOLDS</span><span class="live-dot">FROZEN</span></div>
       <div class="stat-grid" id="statGrid"></div>
       <div class="proof-note" id="proofNote"></div>
     </aside>
@@ -46,9 +46,15 @@
     </div>
     <div class="table-card"><table>
       <thead><tr><th>#</th><th>Protocol</th><th class="num">Expected value</th><th class="num">Launch value</th>
-      <th class="num">Odds</th><th class="num">Value band</th><th class="num">Rank range</th><th>Farm verdict</th></tr></thead>
+      <th class="num">Odds</th><th class="num">EV band (IQR)</th><th class="num">Rank range</th><th class="num">Peers</th><th class="num">Break-even capture</th><th>Farm verdict</th></tr></thead>
       <tbody id="top5Body"></tbody>
     </table></div>
+  </section>
+
+  <section class="basket" id="basket" aria-label="Diversified farm basket">
+    <div class="section-head compact"><div><p class="eyebrow">FARM BASKET · MAX ONE PER CATEGORY</p>
+    <h2>A portfolio, not just a ranking</h2></div><p class="section-note" id="basketNote"></p></div>
+    <div class="basket-grid" id="basketGrid"></div>
   </section>
 
   <section class="strip" id="categoryStrip" aria-label="Categories by expected value"></section>
@@ -102,9 +108,9 @@
     <div class="section-head"><div><p class="eyebrow">METHOD</p><h2>A model you can argue with</h2></div></div>
     <div class="method-grid">
       <article><span>01</span><h3>Fitted size curve</h3>
-        <p id="methodCurve">log(mcap) on log(TVL) over token-bearing peers, Huber-robust, category offset shrunk.</p></article>
+        <p id="methodCurve">Two-leg value ensemble over token-bearing peers.</p></article>
       <article><span>02</span><h3>Launch odds</h3>
-        <p id="methodOdds">Ridge logistic model of “records a token” on TVL, age, chains, momentum, category rate.</p></article>
+        <p id="methodOdds">Calibrated ridge logistic model of “records a token”.</p></article>
       <article><span>03</span><h3>Expected value ranking</h3>
         <p>Rank is launch value × odds. A huge protocol at 20% odds can sit below a smaller one at 70% —
         that is the point. Both parts stay visible on every row.</p></article>
@@ -123,7 +129,7 @@
   </section>
 
   <footer>
-    <p><strong>Launch Radar v3</strong> · Frozen snapshot only · Dashboard makes no network calls</p>
+    <p><strong>Launch Radar v4</strong> · Frozen snapshot only · Dashboard makes no network calls</p>
     <p>Not financial advice. Verify eligibility, points rules and contract addresses in each protocol's official app before depositing.</p>
   </footer>
 </main>

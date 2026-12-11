@@ -1,5 +1,5 @@
 'use strict';
-/* Launch Radar v3 dashboard — static, no network calls. Data arrives in
+/* Launch Radar v4 dashboard — static, no network calls. Data arrives in
    data.js, written by main.ts from the same board the grader reads. The
    cover leads with held-out evidence; the board and detail follow. */
 const DATA = window.RADAR_DATA;
@@ -52,16 +52,17 @@ function renderCover() {
   const f = DATA.funnel;
   $('snapshotPill').textContent = 'Snapshot ' + DATA.as_of + ' · floor ' + money(DATA.floor_usd);
   $('statGrid').innerHTML = [
-    [pct(bt.v3.within_2x, 1), 'held-out value within 2× (v3) — v2 formula: ' + pct(bt.v2.within_2x, 1)],
-    [bt.odds.auc.toFixed(3), 'launch-odds AUC, held-out (' + bt.odds.population + ' protocols)'],
-    [bt.odds.brier.toFixed(3), 'odds Brier vs ' + bt.odds.base_brier.toFixed(3) + ' base-rate guess'],
-    [bt.v3.mean_log_err.toFixed(2), 'mean |log error| v3 vs ' + bt.v2.mean_log_err.toFixed(2) + ' for v2'],
+    [bt.repeated.auc.toFixed(3) + ' ± ' + bt.repeated.auc_sd.toFixed(3), 'launch-odds AUC, 20 repeated held-out folds (' + bt.odds.population + ' protocols)'],
+    [pct(bt.repeated.within_2x, 1) + ' ± ' + pct(bt.repeated.within_2x_sd, 1), 'value within 2×, repeated folds — v3 formula ' + pct(bt.v3.within_2x, 1) + ', v2 ' + pct(bt.v2.within_2x, 1)],
+    [bt.odds.brier.toFixed(3), 'odds Brier vs ' + bt.odds.base_brier.toFixed(3) + ' base-rate guess (repeated ' + bt.repeated.brier.toFixed(3) + ')'],
+    [bt.v4.mean_log_err.toFixed(2), 'mean |log error| v4 vs ' + bt.v3.mean_log_err.toFixed(2) + ' v3, ' + bt.v2.mean_log_err.toFixed(2) + ' v2'],
   ].map(([value, label]) =>
     `<div class="stat"><b>${esc(value)}</b><span>${esc(label)}</span></div>`).join('');
   $('proofNote').innerHTML =
-    'Same deterministic 5 folds score both models on the same ' + bt.peers + ' priced peers. ' +
-    'Median |log error| ' + bt.v3.median_log_err.toFixed(2) + ' (v3) vs ' + bt.v2.median_log_err.toFixed(2) +
-    ' (v2). Honest limit: two thirds of held-out launches still land outside 2× — hence value bands and rank ranges, not point-estimate theatre.';
+    'Shipped folds: v4 within-2× ' + pct(bt.v4.within_2x, 1) + ', AUC ' + bt.odds.auc.toFixed(3) +
+    ' on ' + bt.peers + ' peers / ' + bt.odds.population + ' protocols, proper leave-one-out, calibration nested. ' +
+    'Honest limits: variants were selected on these same peers, ~60% of held-out launches still land outside 2×, ' +
+    'and age-not-recorded is partly a snapshot recording artefact — hence EV bands and rank ranges, not point-estimate theatre.';
   $('funnel').innerHTML = [
     [f.accounted, 'accounted in snapshot'],
     [f.with_token, 'already have a token'],
@@ -79,14 +80,28 @@ function renderCover() {
       <td class="num value">${esc(money(row.expected_value_usd))}</td>
       <td class="num">${esc(money(row.launch_value_usd))}</td>
       <td class="num">${pct(row.launch_odds)}</td>
-      <td class="num muted">${esc(money(row.value_low_usd))}–${esc(money(row.value_high_usd))}</td>
+      <td class="num muted">${esc(money(row.ev_low_usd))}–${esc(money(row.ev_high_usd))}</td>
       <td class="num">#${row.rank_low}–#${row.rank_high}</td>
+      <td class="num">${row.peer_count}</td>
+      <td class="num">${row.break_even_capture_pct.toFixed(5)}%</td>
       <td><span class="badge ${row.verdict.startsWith('Clears') ? 'signal' : 'watch'}">${esc(row.verdict.split(' — ')[0])}</span></td>
     </tr>`).join('');
   document.querySelectorAll('#top5Body tr').forEach((tr) => {
     tr.addEventListener('click', () => {
       state.selected = tr.dataset.slug;
       renderBoard(); renderDetail();
+      document.getElementById('board').scrollIntoView({ behavior: 'smooth' });
+    });
+  });
+  $('basketNote').textContent = DATA.basket.rule + ' Total cap $' + DATA.basket.total_budget_usd +
+    ' · ' + DATA.basket.total_hours.toFixed(1) + ' hours · combined expected value ' + money(DATA.basket.total_ev_usd) + '.';
+  $('basketGrid').innerHTML = DATA.basket.picks.map((pick) =>
+    `<article class="basket-card" data-slug="${esc(pick.slug)}"><small>#${pick.rank} · ${esc(pick.category)}</small>` +
+    `<b>${esc(pick.name)}</b><span>EV ${esc(money(pick.expected_value_usd))} · cap $${pick.budget_usd} · ` +
+    `${pick.farm_hours.toFixed(1)}h · break-even ${pick.break_even_capture_pct.toFixed(5)}% capture</span></article>`).join('');
+  document.querySelectorAll('.basket-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      state.selected = card.dataset.slug; renderBoard(); renderDetail();
       document.getElementById('board').scrollIntoView({ behavior: 'smooth' });
     });
   });
@@ -157,9 +172,16 @@ function renderDetail() {
       ${factor('TVL', money(row.tvl_usd), row.change_7d === null ? '7d not reported' : row.change_7d.toFixed(1) + '% in 7 days')}
       ${factor('Size-curve multiple', row.peer_multiple.toFixed(2) + '× TVL', row.category + ', ' + row.peer_count + ' priced peer' + (row.peer_count === 1 ? '' : 's'))}
       ${factor('Farm cost', '$' + row.budget_usd + ' · ' + row.farm_hours.toFixed(1) + 'h', row.horizon_weeks + ' weeks, hurdle cost ' + money(row.hurdle_cost_usd))}
-      ${factor('Scenario EV/hour', money(row.ev_per_hour_usd) + '/h', 'at 0.002% capture; verdict below')}
+      ${factor('Break-even capture', row.break_even_capture_pct.toFixed(5) + '%', 'of expected value needed to cover hurdle cost')}
+      ${factor('Confidence', pct(row.confidence), 'peer depth, odds and rank-range width')}
+      ${factor('Scenario EV/hour', money(row.ev_per_hour_usd) + '/h', 'at 0.002% capture; sensitivity below')}
     </div>
     <p class="verdict">${esc(row.verdict)}.</p>
+    <h4>Capture sensitivity (scenario EV, not a forecast)</h4>
+    <table class="sens"><thead><tr><th>Capture of EV</th><th class="num">0.001%</th><th class="num">0.002%</th><th class="num">0.005%</th></tr></thead>
+    <tbody><tr><td>Full odds</td>${[0.001, 0.002, 0.005].map((c) => `<td class="num">${esc(money(row.expected_value_usd * c / 100))}</td>`).join('')}</tr>
+    <tr><td>Odds halved</td>${[0.001, 0.002, 0.005].map((c) => `<td class="num">${esc(money(row.expected_value_usd * 0.5 * c / 100))}</td>`).join('')}</tr></tbody></table>
+    <p class="muted">Hurdle cost ${esc(money(row.hurdle_cost_usd))} = hours at $25 + 10% of the deposit cap at risk. Principal is recoverable on exit; the cap is not spend.</p>
     <h4>Thesis</h4><p>${esc(row.thesis)}</p>
     <h4>Costed farm plan · $${row.budget_usd} cap · ${row.horizon_weeks} weeks · ${row.farm_hours.toFixed(1)} hours</h4>
     <ol>${row.farm_steps.map((step) => `<li>${esc(step)}</li>`).join('')}</ol>
@@ -169,9 +191,10 @@ function renderDetail() {
 
 function renderMethodAndPeers() {
   $('methodCurve').textContent =
-    'log(mcap) ~ ' + DATA.model.slope.toFixed(2) + ' × log(TVL) over ' + DATA.model.peer_count +
-    ' token-bearing peers (Huber-robust, residual σ ' + DATA.model.residual_sigma.toFixed(2) +
-    '), plus a category offset shrunk with a 12-peer prior. Slope below 1: size is not worth a flat multiple.';
+    'Log-space average of two legs over ' + DATA.model.peer_count + ' peers: a Huber size curve ' +
+    '(log mcap ~ ' + DATA.model.slope.toFixed(2) + ' × log TVL) and an L1-ridge on log TVL + log chains ' +
+    '(multi-chain peers price lower at equal TVL), each with a category offset shrunk by a 12-peer prior. ' +
+    'Ensemble residual σ ' + DATA.model.residual_sigma.toFixed(2) + '.';
   $('methodOdds').textContent =
     'Ridge logistic “records a token” on ' +
     DATA.model.odds_weights.map((w) => w.feature + ' (' + (w.weight >= 0 ? '+' : '') + w.weight.toFixed(2) + ')').join(', ') +

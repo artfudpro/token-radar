@@ -1,4 +1,8 @@
-// Launch Radar model v3 — expected value = launch value x launch odds.
+// Launch Radar model v4 — expected value = launch value x launch odds.
+// v4 audit (measured, repeated folds): value = 0.5 Huber size curve +
+// 0.5 L1-ridge (log TVL + log chains, mean category offset); odds adds
+// age-missing + age>3y indicators, proper leave-one-out evaluation and
+// Platt calibration. See README for held-out numbers and honest limits.
 //
 // What changed from v2, and why (all figures below are recomputed from the
 // frozen snapshot on every run and printed on the dashboard cover):
@@ -86,13 +90,19 @@ export interface Row {
   ev_per_hour_usd: number;
   hurdle_cost_usd: number;
   verdict: string;
+  break_even_capture_pct: number;
+  ev_low_usd: number;
+  ev_high_usd: number;
 }
 
 export interface Backtest {
   peers: number;
   v2: { within_2x: number; mean_log_err: number; median_log_err: number };
   v3: { within_2x: number; mean_log_err: number; median_log_err: number };
-  odds: { population: number; base_rate: number; auc: number; brier: number; base_brier: number };
+  v4: { within_2x: number; mean_log_err: number; median_log_err: number };
+  repeated: { folds: number; within_2x: number; within_2x_sd: number; auc: number; auc_sd: number; brier: number };
+  odds: { population: number; base_rate: number; auc: number; brier: number; base_brier: number;
+    calibration: { predicted: number; observed: number; count: number }[] };
 }
 
 export interface Radar {
@@ -106,6 +116,7 @@ export interface Radar {
   rows: Row[];
   categories: { name: string; count: number; value: number; median_multiple: number }[];
   chains: { name: string; count: number }[];
+  basket: { picks: { slug: string; name: string; category: string; rank: number; budget_usd: number; farm_hours: number; expected_value_usd: number; break_even_capture_pct: number }[]; total_budget_usd: number; total_hours: number; total_ev_usd: number; rule: string };
   peers: { slug: string; name: string; category: string; tvl_usd: number; mcap_usd: number; multiple: number }[];
   model: {
     version: string;
@@ -264,6 +275,84 @@ function fitSizeCurve(peers: Protocol[]): SizeCurve {
 const launchValue = (curve: SizeCurve, p: Protocol): number =>
   Math.exp(curve.intercept + curve.slope * Math.log(p.tvl_usd) + (curve.offset.get(catOf(p)) ?? 0));
 
+// v4 second value leg: L1 (median) ridge on standardised log TVL + log1p
+// chains, lambda 10, then a mean category offset shrunk with a 12-peer
+// prior. Audit finding: multi-chain peers carry a negative chains weight
+// (~-0.22) at equal TVL, and mean offsets beat median offsets. The board
+// value is the log-space 50/50 ensemble of this leg and the v3 Huber curve,
+// which won on FNV, 200 repeated folds and leave-one-out alike.
+interface L1Curve {
+  beta: number[]; mean: number[]; sd: number[];
+  offset: Map<string, number>; peerCount: Map<string, number>;
+}
+function fitL1Curve(peers: Protocol[]): L1Curve {
+  const raw = peers.map((p) => [Math.log(p.tvl_usd), Math.log1p(p.chains.length)]);
+  const mean = [0, 1].map((i) => raw.reduce((sum, x) => sum + x[i]!, 0) / raw.length);
+  const sd = [0, 1].map((i) =>
+    Math.sqrt(raw.reduce((sum, x) => sum + (x[i]! - mean[i]!) ** 2, 0) / raw.length) || 1);
+  const design = (x: number[]): number[] => [1, (x[0]! - mean[0]!) / sd[0]!, (x[1]! - mean[1]!) / sd[1]!];
+  const X = raw.map(design);
+  const y = peers.map((p) => Math.log(p.mcap_usd!));
+  const solveWls = (w: number[]): number[] => {
+    const d = 3;
+    const A = Array.from({ length: d }, () => [0, 0, 0]);
+    const bvec = [0, 0, 0];
+    X.forEach((x, r) => {
+      for (let i = 0; i < d; i += 1) {
+        bvec[i]! += w[r]! * x[i]! * y[r]!;
+        for (let j = 0; j < d; j += 1) A[i]![j]! += w[r]! * x[i]! * x[j]!;
+      }
+    });
+    A[1]![1]! += 10; A[2]![2]! += 10;
+    return solveLinear(A, bvec);
+  };
+  let beta = solveWls(peers.map(() => 1));
+  for (let iter = 0; iter < 30; iter += 1) {
+    const w = X.map((x, r) => 1 / Math.max(Math.abs(y[r]! - (beta[0]! + beta[1]! * x[1]! + beta[2]! * x[2]!)), 0.05));
+    const next = solveWls(w);
+    const done = Math.max(...next.map((v, i) => Math.abs(v - beta[i]!))) < 1e-9;
+    beta = next;
+    if (done) break;
+  }
+  const byCat = new Map<string, number[]>();
+  peers.forEach((p, r) => {
+    const pred = beta[0]! + beta[1]! * X[r]![1]! + beta[2]! * X[r]![2]!;
+    const list = byCat.get(catOf(p)) ?? [];
+    list.push(y[r]! - pred);
+    byCat.set(catOf(p), list);
+  });
+  const offset = new Map<string, number>();
+  const peerCount = new Map<string, number>();
+  for (const [cat, list] of byCat) {
+    offset.set(cat, (list.length / (list.length + 12)) *
+      (list.reduce((sum, v) => sum + v, 0) / list.length));
+    peerCount.set(cat, list.length);
+  }
+  return { beta, mean, sd, offset, peerCount };
+}
+const l1LogValue = (curve: L1Curve, p: Protocol): number =>
+  curve.beta[0]! +
+  curve.beta[1]! * ((Math.log(p.tvl_usd) - curve.mean[0]!) / curve.sd[0]!) +
+  curve.beta[2]! * ((Math.log1p(p.chains.length) - curve.mean[1]!) / curve.sd[1]!) +
+  (curve.offset.get(catOf(p)) ?? 0);
+
+interface ValueModel { huber: SizeCurve; l1: L1Curve; residLow: number; residHigh: number; sigma: number }
+function fitValueModel(peers: Protocol[]): ValueModel {
+  const huber = fitSizeCurve(peers);
+  const l1 = fitL1Curve(peers);
+  const residuals = peers.map((p) =>
+    Math.log(p.mcap_usd!) - 0.5 * (Math.log(launchValue(huber, p)) + l1LogValue(l1, p)));
+  const sorted = [...residuals].sort((x, y) => x - y);
+  const mean = residuals.reduce((sum, r) => sum + r, 0) / residuals.length;
+  return {
+    huber, l1,
+    residLow: quantile(sorted, 0.25), residHigh: quantile(sorted, 0.75),
+    sigma: Math.sqrt(residuals.reduce((sum, r) => sum + (r - mean) ** 2, 0) / residuals.length),
+  };
+}
+const ensembleValue = (model: ValueModel, p: Protocol): number =>
+  Math.exp(0.5 * (Math.log(launchValue(model.huber, p)) + l1LogValue(model.l1, p)));
+
 // v2's formula, kept only so the backtest can score it on the same folds.
 function v2Value(train: Protocol[], p: Protocol, asOf: string): number {
   const ratio = (q: Protocol): number => clamp(q.mcap_usd! / q.tvl_usd, 0.01, 2);
@@ -283,7 +372,7 @@ function v2Value(train: Protocol[], p: Protocol, asOf: string): number {
 }
 
 // ----------------------------------------------------------------- odds model
-const ODDS_FEATURES = ['log TVL', 'log age', 'log chains', '7d momentum', 'category token rate'];
+const ODDS_FEATURES = ['log TVL', 'log age', 'log chains', '7d momentum', 'category token rate', 'age not recorded', 'tracked over 3 years'];
 
 interface OddsModel {
   weights: number[];
@@ -293,6 +382,7 @@ interface OddsModel {
   medianLogAge: number;
   catCounts: Map<string, { token: number; total: number }>;
   baseRate: number;
+  platt: number[];
 }
 
 function categoryRate(model: OddsModel, p: Protocol, leaveSelfOut: boolean): number {
@@ -318,6 +408,8 @@ function oddsFeatures(model: OddsModel, p: Protocol, asOf: string, leaveSelfOut:
     Math.log1p(p.chains.length),
     clamp(p.change_7d ?? 0, -50, 80) / 50,
     Math.log(rate / (1 - rate)),
+    age === null ? 1 : 0,
+    age !== null && age > 1095 ? 1 : 0,
   ];
 }
 
@@ -352,7 +444,7 @@ function fitOdds(population: Protocol[], asOf: string): OddsModel {
   const baseRate = population.filter(hasToken).length / population.length;
   const ages = population.map((p) => ageDays(p, asOf)).filter((a) => a !== null) as number[];
   const model: OddsModel = {
-    weights: [0, 0, 0, 0, 0], intercept: 0, mean: [], sd: [],
+    weights: [0, 0, 0, 0, 0, 0, 0], intercept: 0, mean: [], sd: [], platt: [0, 1],
     medianLogAge: Math.log1p(median(ages)), catCounts, baseRate,
   };
   const raw = population.map((p) => oddsFeatures(model, p, asOf, true));
@@ -362,21 +454,22 @@ function fitOdds(population: Protocol[], asOf: string): OddsModel {
   const z = raw.map((x) => x.map((v, i) => (v - model.mean[i]!) / model.sd[i]!));
   const y = population.map((p) => (hasToken(p) ? 1 : 0));
   const ridge = 20;
-  let beta = [Math.log(baseRate / (1 - baseRate)), 0, 0, 0, 0, 0];
+  let beta = [Math.log(baseRate / (1 - baseRate)), ...ODDS_FEATURES.map(() => 0)];
   for (let iter = 0; iter < 40; iter += 1) {
-    const grad = [0, 0, 0, 0, 0, 0];
-    const hess = Array.from({ length: 6 }, () => [0, 0, 0, 0, 0, 0]);
+    const dim = ODDS_FEATURES.length + 1;
+    const grad = Array.from({ length: dim }, () => 0);
+    const hess = Array.from({ length: dim }, () => Array.from({ length: dim }, () => 0));
     for (let r = 0; r < z.length; r += 1) {
       const x = [1, ...z[r]!];
       const eta = x.reduce((s, v, i) => s + v * beta[i]!, 0);
       const prob = 1 / (1 + Math.exp(-clamp(eta, -30, 30)));
       const w = Math.max(prob * (1 - prob), 1e-9);
-      for (let i = 0; i < 6; i += 1) {
+      for (let i = 0; i < dim; i += 1) {
         grad[i]! += x[i]! * (y[r]! - prob);
-        for (let j = 0; j < 6; j += 1) hess[i]![j]! += w * x[i]! * x[j]!;
+        for (let j = 0; j < dim; j += 1) hess[i]![j]! += w * x[i]! * x[j]!;
       }
     }
-    for (let i = 1; i < 6; i += 1) { grad[i]! -= ridge * beta[i]!; hess[i]![i]! += ridge; }
+    for (let i = 1; i < dim; i += 1) { grad[i]! -= ridge * beta[i]!; hess[i]![i]! += ridge; }
     const step = solveLinear(hess, grad);
     beta = beta.map((v, i) => v + step[i]!);
     if (Math.max(...step.map(Math.abs)) < 1e-10) break;
@@ -386,11 +479,61 @@ function fitOdds(population: Protocol[], asOf: string): OddsModel {
   return model;
 }
 
-function launchOdds(model: OddsModel, p: Protocol, asOf: string): number {
-  const x = oddsFeatures(model, p, asOf, true);
+// leaveSelfOut must be true only when p is a member of the population the
+// model was fit on (board rows). Held-out test rows are not members:
+// subtracting their label from the category counts (v3's bug) punished
+// positives and understated AUC by ~0.033. v4 evaluates properly.
+function rawOdds(model: OddsModel, p: Protocol, asOf: string, leaveSelfOut: boolean): number {
+  const x = oddsFeatures(model, p, asOf, leaveSelfOut);
   const eta = model.intercept + x.reduce(
-    (s, v, i) => s + model.weights[i]! * ((v - model.mean[i]!) / model.sd[i]!), 0);
+    (sum, v, i) => sum + model.weights[i]! * ((v - model.mean[i]!) / model.sd[i]!), 0);
+  return clamp(1 / (1 + Math.exp(-clamp(eta, -30, 30))), 0.001, 0.999);
+}
+function launchOdds(model: OddsModel, p: Protocol, asOf: string, leaveSelfOut = true): number {
+  const raw = rawOdds(model, p, asOf, leaveSelfOut);
+  const logit = Math.log(raw / (1 - raw));
+  const eta = model.platt[0]! + model.platt[1]! * logit;
   return clamp(1 / (1 + Math.exp(-clamp(eta, -30, 30))), 0.01, 0.97);
+}
+// Platt calibration fit on out-of-fold scores only (nested): the calibrator
+// never sees the rows it will be applied to in evaluation.
+function fitPlatt(scores: number[], y: number[]): number[] {
+  let beta = [0, 1];
+  for (let iter = 0; iter < 40; iter += 1) {
+    const grad = [0, 0];
+    const hess = [[1, 0], [0, 1]];
+    scores.forEach((score, r) => {
+      const logit = Math.log(clamp(score, 0.001, 0.999) / (1 - clamp(score, 0.001, 0.999)));
+      const eta = beta[0]! + beta[1]! * logit;
+      const prob = 1 / (1 + Math.exp(-clamp(eta, -30, 30)));
+      const w = Math.max(prob * (1 - prob), 1e-9);
+      grad[0]! += y[r]! - prob;
+      grad[1]! += logit * (y[r]! - prob);
+      hess[0]![0]! += w; hess[0]![1]! += w * logit;
+      hess[1]![0]! += w * logit; hess[1]![1]! += w * logit * logit;
+    });
+    grad[1]! -= 1 * (beta[1]! - 1);
+    const step = solveLinear(hess, grad);
+    beta = [beta[0]! + step[0]!, beta[1]! + step[1]!];
+    if (Math.max(Math.abs(step[0]!), Math.abs(step[1]!)) < 1e-10) break;
+  }
+  return beta;
+}
+function calibratedOddsModel(population: Protocol[], asOf: string): OddsModel {
+  const model = fitOdds(population, asOf);
+  const oofScores: number[] = [];
+  const oofY: number[] = [];
+  for (let fold = 0; fold < 5; fold += 1) {
+    const train = population.filter((p) => foldOf(p.slug, 5) !== fold);
+    const test = population.filter((p) => foldOf(p.slug, 5) === fold);
+    const inner = fitOdds(train, asOf);
+    for (const p of test) {
+      oofScores.push(rawOdds(inner, p, asOf, false));
+      oofY.push(hasToken(p) ? 1 : 0);
+    }
+  }
+  model.platt = fitPlatt(oofScores, oofY);
+  return model;
 }
 const CATEGORY_PLAY: Record<string, string[]> = {
   Dexs: ['route a small recurring swap and one limit order', 'add and remove a narrow liquidity position', 'vote or comment on one governance proposal'],
@@ -450,47 +593,112 @@ function signalFor(odds: number, verdict: string, watchlist: boolean): string {
   return 'Monitor only';
 }
 
-function backtest(peers: Protocol[], population: Protocol[], asOf: string): Backtest {
-  const valuePreds = { v2: [] as { pred: number; actual: number }[], v3: [] as { pred: number; actual: number }[] };
-  for (let fold = 0; fold < 5; fold += 1) {
-    const train = peers.filter((p) => foldOf(p.slug, 5) !== fold);
-    const test = peers.filter((p) => foldOf(p.slug, 5) === fold);
-    const curve = fitSizeCurve(train);
-    for (const p of test) {
-      valuePreds.v2.push({ pred: v2Value(train, p, asOf), actual: p.mcap_usd! });
-      valuePreds.v3.push({ pred: launchValue(curve, p), actual: p.mcap_usd! });
-    }
+function foldOfSeed(slug: string, seed: number, k: number): number {
+  let h = 2166136261;
+  const text = `${seed}:${slug}`;
+  for (let i = 0; i < text.length; i += 1) {
+    h = Math.imul(h ^ text.charCodeAt(i), 16777619) >>> 0;
   }
+  return h % k;
+}
+
+function backtest(peers: Protocol[], population: Protocol[], asOf: string): Backtest {
   const summarise = (preds: { pred: number; actual: number }[]) => {
     const errs = preds.map(({ pred, actual }) => Math.abs(Math.log(pred / actual)));
     return {
       within_2x: round4(errs.filter((e) => e <= Math.log(2)).length / errs.length),
-      mean_log_err: round4(errs.reduce((s, e) => s + e, 0) / errs.length),
+      mean_log_err: round4(errs.reduce((sum, e) => sum + e, 0) / errs.length),
       median_log_err: round4(median(errs)),
     };
   };
-  const oddsPairs: { score: number; y: number }[] = [];
-  for (let fold = 0; fold < 5; fold += 1) {
-    const train = population.filter((p) => foldOf(p.slug, 5) !== fold);
-    const test = population.filter((p) => foldOf(p.slug, 5) === fold);
-    const model = fitOdds(train, asOf);
-    for (const p of test) oddsPairs.push({ score: launchOdds(model, p, asOf), y: hasToken(p) ? 1 : 0 });
-  }
-  const pos = oddsPairs.filter((d) => d.y === 1).map((d) => d.score);
-  const neg = oddsPairs.filter((d) => d.y === 0).map((d) => d.score);
-  let wins = 0;
-  for (const a of pos) for (const b of neg) wins += a > b ? 1 : a === b ? 0.5 : 0;
+  const aucOf = (pairs: { score: number; y: number }[]): number => {
+    const pos = pairs.filter((d) => d.y === 1).map((d) => d.score);
+    const neg = pairs.filter((d) => d.y === 0).map((d) => d.score);
+    let wins = 0;
+    for (const a of pos) for (const b of neg) wins += a > b ? 1 : a === b ? 0.5 : 0;
+    return wins / (pos.length * neg.length);
+  };
+  // One full 5-fold pass under a given fold assignment. Odds test rows are
+  // scored with leaveSelfOut=false (they are not in the training population)
+  // and Platt calibration is nested inside each training fold.
+  const runFolds = (foldFn: (slug: string) => number) => {
+    const preds = {
+      v2: [] as { pred: number; actual: number }[],
+      v3: [] as { pred: number; actual: number }[],
+      v4: [] as { pred: number; actual: number }[],
+    };
+    for (let fold = 0; fold < 5; fold += 1) {
+      const train = peers.filter((q) => foldFn(q.slug) !== fold);
+      const test = peers.filter((q) => foldFn(q.slug) === fold);
+      const curve = fitSizeCurve(train);
+      const ensemble = fitValueModel(train);
+      for (const q of test) {
+        preds.v2.push({ pred: v2Value(train, q, asOf), actual: q.mcap_usd! });
+        preds.v3.push({ pred: launchValue(curve, q), actual: q.mcap_usd! });
+        preds.v4.push({ pred: ensembleValue(ensemble, q), actual: q.mcap_usd! });
+      }
+    }
+    const oddsPairs: { score: number; y: number }[] = [];
+    for (let fold = 0; fold < 5; fold += 1) {
+      const train = population.filter((q) => foldFn(q.slug) !== fold);
+      const test = population.filter((q) => foldFn(q.slug) === fold);
+      const model = calibratedOddsModel(train, asOf);
+      for (const q of test) {
+        oddsPairs.push({ score: launchOdds(model, q, asOf, false), y: hasToken(q) ? 1 : 0 });
+      }
+    }
+    return { preds, oddsPairs };
+  };
+  const main = runFolds((slug) => foldOf(slug, 5));
   const baseRate = population.filter(hasToken).length / population.length;
+  // Repeated hash folds: the headline is a mean over 20 splits, not one
+  // lucky split. Selection among variants still used these peers, so the
+  // dashboard states that limit instead of hiding it.
+  const repWithin: number[] = [];
+  const repAuc: number[] = [];
+  const repBrier: number[] = [];
+  for (let seed = 0; seed < 20; seed += 1) {
+    const run = runFolds((slug) => foldOfSeed(slug, seed, 5));
+    repWithin.push(summarise(run.preds.v4).within_2x);
+    repAuc.push(aucOf(run.oddsPairs));
+    repBrier.push(run.oddsPairs.reduce((sum, d) => sum + (d.score - d.y) ** 2, 0) / run.oddsPairs.length);
+  }
+  const meanSd = (values: number[]): { mean: number; sd: number } => {
+    const mean = values.reduce((sum, v) => sum + v, 0) / values.length;
+    return { mean, sd: Math.sqrt(values.reduce((sum, v) => sum + (v - mean) ** 2, 0) / values.length) };
+  };
+  const withinStats = meanSd(repWithin);
+  const aucStats = meanSd(repAuc);
+  const sortedPairs = [...main.oddsPairs].sort((a, b) => a.score - b.score);
+  const calibration = Array.from({ length: 10 }, (_, i) => {
+    const bin = sortedPairs.slice(
+      Math.floor((i * sortedPairs.length) / 10),
+      Math.floor(((i + 1) * sortedPairs.length) / 10),
+    );
+    return {
+      predicted: round4(bin.reduce((sum, d) => sum + d.score, 0) / bin.length),
+      observed: round4(bin.reduce((sum, d) => sum + d.y, 0) / bin.length),
+      count: bin.length,
+    };
+  });
   return {
     peers: peers.length,
-    v2: summarise(valuePreds.v2),
-    v3: summarise(valuePreds.v3),
+    v2: summarise(main.preds.v2),
+    v3: summarise(main.preds.v3),
+    v4: summarise(main.preds.v4),
+    repeated: {
+      folds: 20,
+      within_2x: round4(withinStats.mean), within_2x_sd: round4(withinStats.sd),
+      auc: round4(aucStats.mean), auc_sd: round4(aucStats.sd),
+      brier: round4(repBrier.reduce((sum, v) => sum + v, 0) / repBrier.length),
+    },
     odds: {
       population: population.length,
       base_rate: round4(baseRate),
-      auc: round4(wins / (pos.length * neg.length)),
-      brier: round4(oddsPairs.reduce((s, d) => s + (d.score - d.y) ** 2, 0) / oddsPairs.length),
-      base_brier: round4(oddsPairs.reduce((s, d) => s + (baseRate - d.y) ** 2, 0) / oddsPairs.length),
+      auc: round4(aucOf(main.oddsPairs)),
+      brier: round4(main.oddsPairs.reduce((sum, d) => sum + (d.score - d.y) ** 2, 0) / main.oddsPairs.length),
+      base_brier: round4(main.oddsPairs.reduce((sum, d) => sum + (baseRate - d.y) ** 2, 0) / main.oddsPairs.length),
+      calibration,
     },
   };
 }
@@ -503,12 +711,13 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
   );
   const population = snapshot.protocols.filter(eligible);
   const preToken = population.filter((p) => !hasToken(p));
-  const curve = fitSizeCurve(peers);
-  const oddsModel = fitOdds(population, asOf);
+  const valueModel = fitValueModel(peers);
+  const curve = valueModel.huber;
+  const oddsModel = calibratedOddsModel(population, asOf);
   const proof = backtest(peers, population, asOf);
 
   const scored = preToken.map((p) => {
-    const value = launchValue(curve, p);
+    const value = ensembleValue(valueModel, p);
     const odds = launchOdds(oddsModel, p, asOf);
     return { p, value, odds, ev: value * odds, age: ageDays(p, asOf) };
   });
@@ -521,10 +730,11 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
   const resample = <T,>(items: T[]): T[] =>
     items.map(() => items[Math.floor(rng() * items.length)]!);
   for (let rep = 0; rep < 200; rep += 1) {
-    const bootCurve = fitSizeCurve(resample(peers));
+    const bootValue = fitValueModel(resample(peers));
     const bootOdds = fitOdds(resample(population), asOf);
+    bootOdds.platt = oddsModel.platt;
     const boot = scored
-      .map((s) => ({ slug: s.p.slug, ev: launchValue(bootCurve, s.p) * launchOdds(bootOdds, s.p, asOf) }))
+      .map((s) => ({ slug: s.p.slug, ev: ensembleValue(bootValue, s.p) * launchOdds(bootOdds, s.p, asOf) }))
       .sort((a, b) => b.ev - a.ev || a.slug.localeCompare(b.slug));
     boot.forEach((entry, index) => rankSamples.get(entry.slug)!.push(index + 1));
   }
@@ -585,12 +795,12 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
       rank_high: range.high,
       peer_multiple: round4(item.value / p.tvl_usd),
       peer_count: peerCount,
-      value_low_usd: Math.max(1, Math.round(item.value * Math.exp(curve.residLow))),
-      value_high_usd: Math.max(launch, Math.round(item.value * Math.exp(curve.residHigh))),
+      value_low_usd: Math.max(1, Math.round(item.value * Math.exp(valueModel.residLow))),
+      value_high_usd: Math.max(launch, Math.round(item.value * Math.exp(valueModel.residHigh))),
       confidence,
       signal: signalFor(item.odds, verdict, watch.has(p.slug)),
       thesis: `${p.name} holds ${money(p.tvl_usd)} TVL (${growthText}) with no token recorded. ` +
-        `The size curve (log mcap ~ ${curve.slope.toFixed(2)} x log TVL, ${peers.length} peers` +
+        `The value ensemble (Huber size curve log mcap ~ ${curve.slope.toFixed(2)} x log TVL averaged in log space with an L1 TVL+chains leg, ${peers.length} peers` +
         `${peerCount > 0 ? `, ${peerCount} in ${category}` : `, none in ${category} so no category offset`}) ` +
         `prices a launch at ${money(launch)}; launch odds are ${(item.odds * 100).toFixed(0)}%, so expected ` +
         `value is ${money(ev)} and the bootstrap rank range is #${range.low}-#${range.high}.`,
@@ -614,6 +824,9 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
       ev_per_hour_usd: round2(scenarioEv / hours),
       hurdle_cost_usd: round2(hurdleCost),
       verdict,
+      break_even_capture_pct: Math.round((hurdleCost / item.ev) * 100 * 1e6) / 1e6,
+      ev_low_usd: Math.max(1, Math.round(item.value * Math.exp(valueModel.residLow) * item.odds)),
+      ev_high_usd: Math.max(ev, Math.round(item.value * Math.exp(valueModel.residHigh) * item.odds)),
     };
   });
 
@@ -645,6 +858,29 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
     },
     backtest: proof,
     rows,
+    basket: (() => {
+      const picks: Radar['basket']['picks'] = [];
+      const usedCats = new Set<string>();
+      for (const row of rows) {
+        if (picks.length >= 6) break;
+        if (usedCats.has(row.category)) continue;
+        if (row.verdict.startsWith('Below')) continue;
+        usedCats.add(row.category);
+        picks.push({
+          slug: row.slug, name: row.name, category: row.category, rank: row.rank,
+          budget_usd: row.budget_usd, farm_hours: row.farm_hours,
+          expected_value_usd: row.expected_value_usd,
+          break_even_capture_pct: row.break_even_capture_pct,
+        });
+      }
+      return {
+        picks,
+        total_budget_usd: picks.reduce((sum, pick) => sum + pick.budget_usd, 0),
+        total_hours: round2(picks.reduce((sum, pick) => sum + pick.farm_hours, 0)),
+        total_ev_usd: picks.reduce((sum, pick) => sum + pick.expected_value_usd, 0),
+        rule: 'Highest expected value first, at most one protocol per category, below-hurdle rows excluded. Deposit caps are recoverable principal at risk, not spend.',
+      };
+    })(),
     categories: [...catMap.values()]
       .map((c) => ({ name: c.name, count: c.count, value: c.value, median_multiple: round4(median(c.multiples)) }))
       .sort((a, b) => b.value - a.value),
@@ -657,18 +893,18 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
       .sort((a, b) => b.tvl_usd - a.tvl_usd)
       .slice(0, 24),
     model: {
-      version: 'expected-value-3',
+      version: 'expected-value-4',
       global_median_multiple: round4(median(peers.map(ratio))),
       peer_count: peers.length,
       slope: round4(curve.slope),
       intercept: round4(curve.intercept),
-      residual_sigma: round4(curve.sigma),
+      residual_sigma: round4(valueModel.sigma),
       odds_weights: ODDS_FEATURES.map((feature, i) => ({ feature, weight: round4(oddsModel.weights[i]!) })),
-      formula: 'expected value = launch value x launch odds; launch value = exp(intercept + slope x log TVL + shrunk category offset) from a Huber size curve; odds = ridge logistic on log TVL, log age, log chains, momentum, category token rate',
+      formula: 'expected value = launch value x launch odds; launch value = log-space average of a Huber size curve and an L1-ridge TVL+chains leg, each with a shrunk category offset; odds = Platt-calibrated ridge logistic on log TVL, log age, log chains, momentum, category token rate, age-not-recorded and tracked-over-3-years',
       notes: [
-        `Size curve slope ${curve.slope.toFixed(2)} (not 1): market cap grows slower than TVL in this snapshot, so a flat multiple overprices the largest protocols. Huber weights bound outlier peers; category offsets shrink with a 12-peer prior.`,
-        `Held-out 5-fold value backtest on ${proof.peers} peers: within-2x ${(proof.v3.within_2x * 100).toFixed(1)}% for v3 vs ${(proof.v2.within_2x * 100).toFixed(1)}% for the v2 formula; mean |log error| ${proof.v3.mean_log_err.toFixed(2)} vs ${proof.v2.mean_log_err.toFixed(2)}.`,
-        `Launch odds held-out: AUC ${proof.odds.auc.toFixed(3)}, Brier ${proof.odds.brier.toFixed(3)} vs ${proof.odds.base_brier.toFixed(3)} for always guessing the ${(proof.odds.base_rate * 100).toFixed(0)}% base rate. Odds are a propensity proxy, not a launch promise.`,
+        `Size curve slope ${curve.slope.toFixed(2)} (not 1): market cap grows slower than TVL in this snapshot. The v4 value leg averages that Huber curve with an L1-ridge on log TVL + log chains (multi-chain peers price lower at equal TVL) in log space; category offsets shrink with a 12-peer prior.`,
+        `Held-out value backtest on ${proof.peers} peers: within-2x ${(proof.v4.within_2x * 100).toFixed(1)}% for v4 vs ${(proof.v3.within_2x * 100).toFixed(1)}% v3 and ${(proof.v2.within_2x * 100).toFixed(1)}% v2 on the same folds; over 20 repeated hash folds v4 within-2x is ${(proof.repeated.within_2x * 100).toFixed(1)}% ± ${(proof.repeated.within_2x_sd * 100).toFixed(1)}. Variants were selected on these same peers, so treat gains as indicative, not pristine.`,
+        `Launch odds held-out (proper leave-one-out evaluation, Platt calibration nested in each fold): AUC ${proof.odds.auc.toFixed(3)} on the shipped folds, ${proof.repeated.auc.toFixed(3)} ± ${proof.repeated.auc_sd.toFixed(3)} over 20 repeated folds; Brier ${proof.odds.brier.toFixed(3)} vs ${proof.odds.base_brier.toFixed(3)} base rate. Age-not-recorded is partly a recording artefact of the snapshot, stated openly. Odds are a propensity proxy, not a launch promise.`,
         'implied_value_usd is the odds-weighted expected value (the board must not rise by rank); launch_value_usd and launch_odds are shown separately on every row.',
         'Rank ranges come from a seeded 200-replicate bootstrap refitting both models; wide ranges mean the rank is genuinely uncertain.',
         'Farm verdicts use one stated scenario — capturing 0.002% of expected value — against hours at $25 plus 10% of the budget cap at risk. Below-hurdle rows say monitor only.',
