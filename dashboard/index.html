@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Launch Radar — pre-token protocols, priced by their peers</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="aurora" aria-hidden="true"></div>
+<header class="topbar">
+  <div class="brand"><span class="radar-mark" aria-hidden="true"><i></i></span>
+    <div><strong>LAUNCH RADAR</strong><small>pre-token protocols, priced by their peers</small></div>
+  </div>
+  <nav class="topnav">
+    <a href="#board">Board</a><a href="#method">Method</a><a href="#peers">Peer proof</a>
+  </nav>
+  <div class="snapshot-pill" id="snapshotPill">Snapshot</div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="hero-copy">
+      <p class="eyebrow">TOKEN LAUNCH RADAR · FROZEN SNAPSHOT · NO LIVE FEED, NO HYPE</p>
+      <h1>Which protocols are<br>worth farming <em>before</em><br>a token exists?</h1>
+      <p class="lede">Every protocol on this board records <strong>no token</strong> in the snapshot.
+      We price each one the way the market already prices its peers: median market-cap-to-TVL
+      inside its category, adjusted for momentum, maturity and chain reach.</p>
+      <div class="hero-actions">
+        <a class="button primary" href="#board">Explore the board</a>
+        <a class="button ghost" href="#method">How the model works</a>
+      </div>
+      <p class="fineprint">Implied value is a ranking device, not a promise. A launch is never guaranteed,
+      and every farm plan below carries a budget cap and an exit rule.</p>
+    </div>
+    <aside class="hero-panel" aria-label="Snapshot summary">
+      <div class="panel-head"><span>RADAR SWEEP</span><span class="live-dot">FROZEN</span></div>
+      <div class="stat-grid" id="statGrid"></div>
+      <div class="top-pick" id="topPick"></div>
+    </aside>
+  </section>
+
+  <section class="strip" id="categoryStrip" aria-label="Categories by implied value"></section>
+
+  <section id="board" class="board-section">
+    <div class="section-head">
+      <div><p class="eyebrow">THE BOARD</p><h2>Ranked pre-token protocols</h2></div>
+      <p class="section-note" id="boardNote"></p>
+    </div>
+
+    <div class="controls" role="search">
+      <label class="search"><span>Search</span>
+        <input id="searchInput" type="search" placeholder="Protocol, category or chain…" autocomplete="off">
+      </label>
+      <label><span>Category</span><select id="categorySelect"></select></label>
+      <label><span>Chain</span><select id="chainSelect"></select></label>
+      <label><span>Sort</span>
+        <select id="sortSelect">
+          <option value="rank">Rank (implied value)</option>
+          <option value="tvl">TVL, high to low</option>
+          <option value="growth">7-day growth</option>
+          <option value="confidence">Confidence</option>
+          <option value="budget">Lowest farm budget</option>
+        </select>
+      </label>
+      <button id="watchToggle" class="toggle" type="button" aria-pressed="false">Watchlist only</button>
+      <button id="resetButton" class="toggle subtle" type="button">Reset</button>
+    </div>
+
+    <div class="board-layout">
+      <div class="table-card">
+        <table>
+          <thead><tr>
+            <th>#</th><th>Protocol</th><th>Signal</th><th class="num">Implied value</th>
+            <th class="num">TVL</th><th class="num">7d</th><th class="num">Peer ×</th><th class="num">Farm cap</th>
+          </tr></thead>
+          <tbody id="boardBody"></tbody>
+        </table>
+        <div class="empty" id="emptyState" hidden>No protocol matches those filters. Try clearing the search.</div>
+        <div class="pager">
+          <button id="prevPage" type="button">← Previous</button>
+          <span id="pageLabel"></span>
+          <button id="nextPage" type="button">Next →</button>
+        </div>
+      </div>
+      <aside class="detail-card" id="detailCard" aria-live="polite"></aside>
+    </div>
+  </section>
+
+  <section id="method" class="method">
+    <div class="section-head"><div><p class="eyebrow">METHOD</p><h2>A model you can argue with</h2></div></div>
+    <div class="method-grid">
+      <article><span>01</span><h3>Peer multiple</h3>
+        <p>For each category we take the median market-cap ÷ TVL of protocols in the same snapshot
+        that already record a token, shrunk toward the global median when a category is thin.</p></article>
+      <article><span>02</span><h3>Momentum, capped</h3>
+        <p>The reported 7-day TVL change moves value, clamped between −50% and +80%, so one wild
+        week cannot crown a protocol on its own.</p></article>
+      <article><span>03</span><h3>Maturity &amp; reach</h3>
+        <p>Longer operation without a token counts for more, capped at four years. Spanning more
+        chains adds a small reach factor — distribution is worth something, not everything.</p></article>
+      <article><span>04</span><h3>Coverage, then rank</h3>
+        <p>All 40 watchlist protocols are on the board. They are ranked by the same function as the
+        rest of the eligible pre-token pool — the watchlist is a floor, never a thumb on the scale.</p></article>
+    </div>
+    <div class="formula" id="formulaBox"></div>
+  </section>
+
+  <section id="peers" class="peers">
+    <div class="section-head"><div><p class="eyebrow">PEER PROOF</p><h2>The multiples come from real tokens</h2></div>
+      <p class="section-note">Largest token-bearing protocols in the snapshot, with the market-cap-to-TVL
+      ratio the model learns from. Pre-token rows are priced against peers like these, never against a slogan.</p></div>
+    <div class="peer-grid" id="peerGrid"></div>
+  </section>
+
+  <footer>
+    <p><strong>Launch Radar</strong> · Built from the frozen snapshot only · Dashboard makes no network calls</p>
+    <p>Not financial advice. Verify eligibility, points rules and contract addresses in each protocol's official app before depositing.</p>
+  </footer>
+</main>
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
